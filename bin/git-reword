@@ -18,12 +18,14 @@ Uses the configured Git editor and commit.cleanup (default: strip comments and
 excess whitespace). Leave the message unchanged or empty to cancel successfully.
 For legacy-encoded messages, configure the editor to use the original encoding.
 
-commit.gpgSign=true signs every rewritten commit; otherwise existing signatures
-are removed with a warning. Signing fails if Git cannot preserve commit content.
-Commit/rebase hooks are skipped; reference-transaction hooks still run.
--f accepts warnings about remote-tracking refs, skipped hooks, and signature
-removal; it never bypasses safety checks. No fetch or push occurs, and absence
-of remote-tracking refs does not establish that history is unpublished.
+commit.gpgSign=true signs every rewritten commit with your key; otherwise
+existing signatures are removed with a warning. Signing fails if Git cannot
+preserve commit content. Commit/rebase hooks are skipped; reference-transaction
+hooks still run. Rewriting commits whose committer (after .mailmap) is not you
+warns that they are likely published, and that signing would apply your key.
+-f accepts warnings about remote-tracking refs, other committers, skipped hooks,
+and signature removal; it never bypasses safety checks. No fetch or push occurs,
+and absence of these warnings does not establish that history is unpublished.
 
 Requires a working tree with full history and no operation in progress.
 Concurrent HEAD/branch or notes changes abort publication. On failure, the edit
@@ -162,6 +164,26 @@ def check_repository(git):
             raise RewordError(f"finish or abort the operation recorded in {name} first")
 
 
+def foreign_commits(git, commits):
+    """Map each commit not committed by the current user to its committer email.
+
+    Emails are compared case-insensitively after applying the mailmap, so a
+    user's own alternate addresses can be declared in .mailmap.
+    """
+    ident = git.read("var", "GIT_COMMITTER_IDENT").rstrip(b"\n")
+    contact = ident[:ident.rindex(b">") + 1]
+    mapped = git.read("check-mailmap", "--stdin", data=contact + b"\n").rstrip(b"\n")
+    mine = mapped[mapped.rindex(b"<") + 1:-1].lower()
+    lines = git.read("log", "--stdin", "--no-walk=unsorted", "--format=%H%x00%cE",
+                     data=b"\n".join(commits) + b"\n").splitlines()
+    return {oid: email for oid, email in (line.split(b"\0") for line in lines)
+            if email.lower() != mine}
+
+
+def rewrite_count(count, total):
+    return f"{count} of {total} commit{'' if total == 1 else 's'} to be rewritten"
+
+
 def confirm(git, target, commits, sign, force):
     warnings = []  # (message, hints)
     # Skip symbolic refs such as origin/HEAD: they only point at another
@@ -175,6 +197,24 @@ def confirm(git, target, commits, sign, force):
         warnings.append(("target is reachable from local remote-tracking refs: "
                          + ", ".join(map(display, remotes)),
                          ["publishing rewritten history may require a force-push"]))
+    # Someone else's commit in the range was built on the target, so they
+    # likely hold the originals even when no remote-tracking ref says so.
+    others = foreign_commits(git, commits)
+    if others:
+        one = len(others) == 1
+        emails = {}
+        for email in others.values():
+            emails.setdefault(email.lower(), display(email))
+        emails = list(emails.values())
+        shown = ", ".join(emails[:3]) + (f", and {len(emails) - 3} more" if len(emails) > 3 else "")
+        hints = ["they likely have the original" + ("" if one else "s")
+                 + "; publishing will diverge from their history"]
+        if sign:
+            hints.append(f"commit.gpgSign is on, so {'it' if one else 'these'} will be "
+                         "signed with your key, not theirs")
+        warnings.append((f"{rewrite_count(len(others), len(commits))} "
+                         f"{'was' if one else 'were'} committed by someone else:\n{shown}",
+                         hints))
     hookdir = git.path("hooks")
     hooks = [name for name in ("pre-commit", "pre-rebase", "prepare-commit-msg",
                                "commit-msg", "post-commit", "post-rewrite")
@@ -189,7 +229,8 @@ def confirm(git, target, commits, sign, force):
         warnings.append((f"{signed} signed commit(s) will lose their signatures; "
                          "commit.gpgSign is off", []))
     for message, hints in warnings:
-        print("warning: " + message, file=sys.stderr)
+        print("warning: " + message.replace("\n", "\n" + " " * len("warning: ")),
+              file=sys.stderr)
         for hint in hints:
             print("hint: " + hint, file=sys.stderr)
     if warnings and not force:

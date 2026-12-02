@@ -555,6 +555,57 @@ class RewordTests(unittest.TestCase):
                       result.stderr)
         self.assertEqual(self.oid("refs/remotes/origin/main"), self.tip)
 
+    def set_head_identity(self, key, ident):
+        raw = re.sub(rb"(?m)^" + key + rb" .*> ", key + b" " + ident + b" ", self.raw())
+        return self.install_raw(raw)
+
+    def test_other_committer_warns_and_requires_confirmation(self):
+        old = self.set_head_identity(b"committer", b"Other <other@example.com>")
+        self.fails(self.reword(force=False), "confirmation needs a terminal")
+        self.assertEqual(self.oid(), old)
+        result = self.reword()
+        self.succeeds(result)
+        self.assertIn(b"warning: 1 of 2 commits to be rewritten was committed by someone else:\n"
+                      b"         other@example.com\n"
+                      b"hint: they likely have the original; publishing will diverge from their history\n",
+                      result.stderr)
+        self.assertNotIn(b"gpgSign", result.stderr)
+
+    def test_other_author_alone_does_not_warn(self):
+        self.set_head_identity(b"author", b"Other <other@example.com>")
+        result = self.reword(force=False)
+        self.succeeds(result)
+        self.assertNotIn(b"warning", result.stderr)
+
+    def test_own_alternate_emails_are_not_other_committers(self):
+        self.set_head_identity(b"committer", b"Tester <TEST@Example.COM>")
+        self.succeeds(self.reword("HEAD", force=False))
+        (self.repo / ".mailmap").write_text("Reword Tester <test@example.com> <alias@example.com>\n")
+        self.set_head_identity(b"committer", b"Alias <alias@example.com>")
+        self.succeeds(self.reword("HEAD", force=False))
+
+    def test_other_committers_are_deduplicated_and_truncated(self):
+        for email in ("c0@example.com", "C0@example.com", "c1@example.com",
+                      "c2@example.com", "c3@example.com"):
+            self.env["GIT_COMMITTER_EMAIL"] = email
+            self.commit("by " + email)
+        del self.env["GIT_COMMITTER_EMAIL"]
+        result = self.reword(self.root)
+        self.succeeds(result)
+        self.assertIn(b"warning: 5 of 7 commits to be rewritten were committed by someone else:\n"
+                      b"         c0@example.com, c1@example.com, c2@example.com, and 1 more\n"
+                      b"hint: they likely have the originals; ", result.stderr)
+
+    def test_other_committer_with_signing_on_says_your_key_signs(self):
+        self.set_head_identity(b"committer", b"Other <other@example.com>")
+        self.ssh_signing()
+        result = self.reword()
+        self.succeeds(result)
+        self.assertIn(b"\nhint: commit.gpgSign is on, so it will be signed with your key, "
+                      b"not theirs\n", result.stderr)
+        self.git("verify-commit", "HEAD")
+        self.assertIn(b"\ncommitter Other <other@example.com> ", self.raw())
+
     def test_unsigned_rewrite_warns_and_removes_old_signatures(self):
         headers, _, msg = self.raw().partition(b"\n\n")
         raw = headers + b"\ngpgsig -----BEGIN PGP SIGNATURE-----\n fake\n -----END PGP SIGNATURE-----\n\n" + msg
