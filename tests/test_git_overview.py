@@ -5,6 +5,7 @@ Uses real Git in temporary repositories, no network or user Git configuration.
 Command shims control remote answers and query failures; COLUMNS controls width.
 """
 
+import errno
 import json
 from datetime import datetime, timezone
 import os
@@ -34,7 +35,9 @@ class OverviewTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="test-git-overview-")
         self.addCleanup(self.temp.cleanup)
-        self.base = Path(self.temp.name)
+        # Git reports worktree paths with symlinks resolved (macOS's /var is
+        # /private/var), so expected paths and failure shims must match.
+        self.base = Path(self.temp.name).resolve()
         self.repo = self.base / "repo"
         self.repo.mkdir()
         self.bin = self.base / "bin"
@@ -396,8 +399,14 @@ print(os.environ['OVERVIEW_TEST_GITHUB'])
             with self.subTest(home=home):
                 section = self.section(self.output("--no-check-remote", "--no-github", env={
                     "HOME": home, "COLUMNS": "200"}), "WORKTREES")
-                self.assertRegex(section, r"(?m)^\* " + re.escape(repo_path) + r"\s")
-                self.assertRegex(section, r"(?m)^  " + re.escape(linked_path) + r"\s")
+                rows = [(line[0], line[2:].split()[0]) for line in section.splitlines()[1:]]
+                self.assertEqual([marker for marker, _ in rows], ["*", " "])
+                for (_, shown), expected in zip(rows, (repo_path, linked_path)):
+                    # A path wider than its column (long temp dirs, e.g. on
+                    # macOS) is shown as "…" plus its tail.
+                    if shown != expected:
+                        self.assertTrue(shown.startswith("…") and expected.endswith(shown[1:]),
+                                        f"{shown!r} does not show {expected!r}")
 
     def test_missing_worktree_is_reported(self):
         linked = self.base / "missing"
@@ -818,6 +827,14 @@ print(os.environ['OVERVIEW_TEST_GITHUB'])
         self.assertNotIn("path is missing", worktrees)
 
     def test_non_utf8_worktree_path_is_used_without_loss(self):
+        probe = self.base / os.fsdecode(b"probe-\xff")
+        try:
+            probe.mkdir()
+        except OSError as error:
+            if error.errno != errno.EILSEQ:
+                raise
+            self.skipTest("filesystem rejects non-UTF-8 names (e.g. APFS)")
+        probe.rmdir()
         linked = self.base / os.fsdecode(b"invalid-\xff")
         self.git("worktree", "add", "-qb", "linked", str(linked))
         worktrees = self.section(self.output("--no-check-remote", "--no-github", cwd=linked), "WORKTREES")
