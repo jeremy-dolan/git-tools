@@ -543,10 +543,16 @@ class RewordTests(unittest.TestCase):
 
     def test_remote_warning_requires_confirmation(self):
         self.git("update-ref", "refs/remotes/origin/main", self.tip)
+        self.git("update-ref", "refs/remotes/up/stream/topic", self.tip)
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
         self.fails(self.reword(force=False), "confirmation needs a terminal")
         result = self.reword()
         self.succeeds(result)
-        self.assertIn(b"local remote-tracking", result.stderr)
+        # Full remote names, symbolic refs such as origin/HEAD omitted.
+        self.assertIn(b"warning: target is reachable from local remote-tracking refs: "
+                      b"origin/main, up/stream/topic\n"
+                      b"hint: publishing rewritten history may require a force-push\n",
+                      result.stderr)
         self.assertEqual(self.oid("refs/remotes/origin/main"), self.tip)
 
     def test_unsigned_rewrite_warns_and_removes_old_signatures(self):

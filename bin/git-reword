@@ -163,27 +163,35 @@ def check_repository(git):
 
 
 def confirm(git, target, commits, sign, force):
-    warnings = []
-    remotes = git.read("for-each-ref", "--contains=" + target.decode(),
-                       "--format=%(refname:short)", "refs/remotes").splitlines()
+    warnings = []  # (message, hints)
+    # Skip symbolic refs such as origin/HEAD: they only point at another
+    # remote-tracking ref, which is listed in its own right.
+    remotes = [name for name, symbolic in (
+        line.split(b"\0") for line in git.read(
+            "for-each-ref", "--contains=" + target.decode(),
+            "--format=%(refname:lstrip=2)%00%(symref)", "refs/remotes").splitlines())
+        if not symbolic]
     if remotes:
-        warnings.append("target is reachable from local remote-tracking refs: "
-                        + ", ".join(map(display, remotes))
-                        + "; publishing rewritten history may require a force-push")
+        warnings.append(("target is reachable from local remote-tracking refs: "
+                         + ", ".join(map(display, remotes)),
+                         ["publishing rewritten history may require a force-push"]))
     hookdir = git.path("hooks")
     hooks = [name for name in ("pre-commit", "pre-rebase", "prepare-commit-msg",
                                "commit-msg", "post-commit", "post-rewrite")
              if os.access(hookdir / name, os.X_OK)]
     configured = git.run("config", "--get-regexp", r"^hook\.", allowed=(0, 1)).stdout
     if hooks or configured:
-        warnings.append("commit/rebase hooks are not run"
-                        + (": " + ", ".join(hooks) if hooks else " (configured hooks found)"))
+        warnings.append(("commit/rebase hooks are not run"
+                         + (": " + ", ".join(hooks) if hooks else " (configured hooks found)"),
+                         []))
     signed = sum(any(c.signature(h) for h in c.headers) for c in commits.values())
     if signed and not sign:
-        warnings.append(f"{signed} signed commit(s) will lose their signatures; "
-                        "commit.gpgSign is off")
-    for warning in warnings:
-        print("warning: " + warning, file=sys.stderr)
+        warnings.append((f"{signed} signed commit(s) will lose their signatures; "
+                         "commit.gpgSign is off", []))
+    for message, hints in warnings:
+        print("warning: " + message, file=sys.stderr)
+        for hint in hints:
+            print("hint: " + hint, file=sys.stderr)
     if warnings and not force:
         if not sys.stdin.isatty():
             raise RewordError("confirmation needs a terminal; use -f to accept these warnings")
