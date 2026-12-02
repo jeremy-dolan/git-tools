@@ -224,10 +224,20 @@ def confirm(git, target, commits, sign, force):
         warnings.append(("commit/rebase hooks are not run"
                          + (": " + ", ".join(hooks) if hooks else " (configured hooks found)"),
                          []))
-    signed = sum(any(c.signature(h) for h in c.headers) for c in commits.values())
+    # With signing on, every new copy is signed and other committers are
+    # warned about above; with it off, every existing signature is dropped.
+    signed = [oid for oid, c in commits.items() if any(c.signature(h) for h in c.headers)]
     if signed and not sign:
-        warnings.append((f"{signed} signed commit(s) will lose their signatures; "
-                         "commit.gpgSign is off", []))
+        one = len(signed) == 1
+        hints = []
+        # Re-signing someone else's commit is its own problem; only suggest it
+        # when every signed commit is the user's.
+        if not any(oid in others for oid in signed):
+            hints.append("commit.gpgSign is off; set it to true to re-sign "
+                         + ("it" if one else "them") + " with your key")
+        warnings.append((f"{rewrite_count(len(signed), len(commits))} "
+                         f"{'is' if one else 'are'} signed; the new "
+                         f"{'copy' if one else 'copies'} will be unsigned", hints))
     for message, hints in warnings:
         print("warning: " + message.replace("\n", "\n" + " " * len("warning: ")),
               file=sys.stderr)

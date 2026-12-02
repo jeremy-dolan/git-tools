@@ -610,10 +610,36 @@ class RewordTests(unittest.TestCase):
         headers, _, msg = self.raw().partition(b"\n\n")
         raw = headers + b"\ngpgsig -----BEGIN PGP SIGNATURE-----\n fake\n -----END PGP SIGNATURE-----\n\n" + msg
         old = self.install_raw(raw)
-        self.fails(self.reword(force=False), "will lose their signatures")
+        self.fails(self.reword(force=False), "confirmation needs a terminal")
         self.assertEqual(self.oid(), old)
-        self.succeeds(self.reword())
+        result = self.reword()
+        self.succeeds(result)
+        self.assertIn(b"warning: 1 of 2 commits to be rewritten is signed; "
+                      b"the new copy will be unsigned\n"
+                      b"hint: commit.gpgSign is off; set it to true to re-sign it with your key\n",
+                      result.stderr)
         self.assertNotIn(b"\ngpgsig ", self.raw())
+
+    def test_unsigned_rewrite_of_others_signed_commit_omits_resign_hint(self):
+        headers, _, msg = self.raw().partition(b"\n\n")
+        headers = re.sub(rb"(?m)^committer .*> ", b"committer Other <other@example.com> ", headers)
+        self.install_raw(headers + b"\ngpgsig -----BEGIN PGP SIGNATURE-----\n fake\n"
+                         b" -----END PGP SIGNATURE-----\n\n" + msg)
+        result = self.reword()
+        self.succeeds(result)
+        self.assertIn(b"warning: 1 of 2 commits to be rewritten is signed; "
+                      b"the new copy will be unsigned\n", result.stderr)
+        self.assertIn(b"committed by someone else", result.stderr)
+        self.assertNotIn(b"gpgSign", result.stderr)
+
+    def test_resigning_own_signed_commits_does_not_warn(self):
+        self.ssh_signing()
+        self.commit("third")
+        self.git("verify-commit", "HEAD")
+        result = self.reword(force=False)
+        self.succeeds(result)
+        self.assertNotIn(b"warning", result.stderr)
+        self.git("verify-commit", "HEAD")
 
     def test_ssh_signing_all_rewritten_commits(self):
         self.ssh_signing()
