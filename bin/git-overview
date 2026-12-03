@@ -698,6 +698,8 @@ class Renderer:
         elif head.upstream:
             # Reads as a sentence about the branch: "[main is] ↑1 ahead of
             # cached origin/main". "cached": as of the last fetch, not live.
+            # The branch row above names the subject; repeating it here
+            # overflows 80 columns with long branch names.
             if head.counts is None:
                 relation = "ahead/behind unavailable for"
                 colored = self.c("ahead/behind unavailable", "red", "bold") + " " + self.c("for", "dim")
@@ -762,37 +764,41 @@ class Renderer:
             print(indent + self.c("✓", "green") + self.c(" would merge cleanly", "dim"))
 
     def freshness(self, head):
-        """One line on whether the cached upstream ref matches the remote branch."""
+        """Whether the cached upstream ref is current with the live remote branch."""
         state = head.remote_state
         if not state:
             return
         indent = " " * 12
-        if state == "same":
-            print(indent + self.c("✓", "green") + self.c(" up to date with remote", "dim"))
-            return
         removed, added = head.remote_counts or (0, 0)
+        if state in ("same", "ahead", "changed"):
+            # A comparison, read against the upstream line above: "cache is
+            # current with live origin/main". The status word alone carries
+            # the color; a long ref name is clipped so the status survives.
+            status, joiner, color = {
+                "same": ("current", " with live ", "green"),
+                "ahead": ("↓" + str(added) + " behind", " live ", "yellow"),
+                "changed": ("not current", " with live ", "yellow"),
+            }[state]
+            target = visible(head.upstream)
+            width = self.cols - 12 - len("cache is " + status + joiner)
+            print(indent + self.c("cache is ", "dim") + self.c(status, color)
+                  + self.c(joiner, "dim") + clip(width, target, tail=True))
+            if state != "same":
+                # git log can only show commits already in the local object store.
+                hint = ("git log --oneline " + target + ".." + head.remote_tip
+                        if head.remote_tip else "git fetch && git log --oneline ..@{u}")
+                print(indent + "  " + self.c("to view: ", "dim") + clip(self.cols - 23, hint))
+            return
+        # An event on the remote, or a failed check: flagged for attention.
         merge = head.merge[11:] if head.merge.startswith("refs/heads/") else head.merge
+        live = "live " + visible(head.upstream)
         message, color = {
-            "ahead": ("remote branch is " + plural(added, "commit") + " ahead", "yellow"),
-            "changed": ("remote branch has changed since your fetch", "yellow"),
-            "rewound": ("remote branch was rewound: " + plural(removed, "commit") + " removed", "red"),
-            "rewritten": ("remote branch was rewritten (force-push?): "
+            "rewound": (live + " was rewound: " + plural(removed, "commit") + " removed", "red"),
+            "rewritten": (live + " was rewritten (force-push?): "
                           + str(added) + " new, " + str(removed) + " removed", "red"),
             "gone": (visible(merge) + " no longer exists on " + visible(head.remote), "red"),
         }.get(state, ("couldn't reach " + visible(head.remote) + " to check", "yellow"))
-        message = "⚠ " + message
-        hint = ""
-        if state in ("ahead", "changed"):
-            # git log can only show commits already in the local object store.
-            hint = ("git log --oneline " + visible(head.upstream) + ".." + head.remote_tip
-                    if head.remote_tip else "git fetch && git log --oneline ..@{u}")
-        if not hint:
-            print(indent + self.c(clip(self.cols - 12, message), color))
-        elif 12 + len(message) + len("; to view: ") + len(hint) <= self.cols:
-            print(indent + self.c(message, color) + self.c("; to view: ", "dim") + hint)
-        else:
-            print(indent + self.c(clip(self.cols - 12, message), color))
-            print(indent + "  " + self.c("to view: ", "dim") + clip(self.cols - 23, hint))
+        print(indent + self.c(clip(self.cols - 12, "⚠ " + message), color))
 
     def status_summary(self, status, detailed=False):
         pieces = []

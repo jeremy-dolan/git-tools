@@ -471,7 +471,7 @@ print(os.environ['OVERVIEW_TEST_GITHUB'])
         self.gh()
         output = self.output("--no-github", env={"OVERVIEW_TEST_REMOTE_RC": "0",
                                              "OVERVIEW_TEST_REMOTE": f"{self.root}\trefs/heads/main\n"})
-        self.assertIn("✓ up to date with remote", self.section(output, "HEAD"))
+        self.assertIn("cache is current with live origin/main", self.section(output, "HEAD"))
         self.assertIn("skipped: --no-github", self.section(output, "OPEN PRS"))
         self.assertIn("skipped: --no-github", self.section(output, "ISSUES"))
         self.assertTrue(any(tool == "git" and "ls-remote" in args for tool, args in self.recorded()))
@@ -484,7 +484,7 @@ print(os.environ['OVERVIEW_TEST_GITHUB'])
         output = self.output("--no-check-remote")
         head = self.section(output, "HEAD")
         self.assertIn("upstream  ↑1 ahead of cached origin/main  (fetched 2d ago)", head)
-        self.assertNotIn("up to date with remote", head)
+        self.assertNotIn("cache is current", head)
         self.assertNotIn("couldn't reach", head)
         self.assertEqual(self.section(output, "OPEN PRS").strip(), "(none)")
         self.assertEqual(self.section(output, "ISSUES").strip(), "0 open")
@@ -500,14 +500,15 @@ print(os.environ['OVERVIEW_TEST_GITHUB'])
     def freshness_line(self, head):
         lines = head.splitlines()
         index = next(i for i, line in enumerate(lines) if line.lstrip().startswith("upstream"))
-        return "\n".join(lines[index + 1:]).strip()
+        # Drop the 12-column field indent, keeping any deeper hint indent.
+        return "\n".join(line[12:] for line in lines[index + 1:]).strip()
 
     def test_remote_freshness_states(self):
         self.remote()
         os.utime(self.repo / ".git" / "FETCH_HEAD", (NOW - 9 * 86400, NOW - 9 * 86400))
-        cases = ((self.root, "0", "✓ up to date with remote"),
-                 ("1" * 40, "0", "⚠ remote branch has changed since your fetch; "
-                                 "to view: git fetch && git log --oneline ..@{u}"),
+        cases = ((self.root, "0", "cache is current with live origin/main"),
+                 ("1" * 40, "0", "cache is not current with live origin/main\n"
+                                 "  to view: git fetch && git log --oneline ..@{u}"),
                  ("", "0", "⚠ main no longer exists on origin"),
                  ("", "128", "⚠ couldn't reach origin to check"))
         for oid, rc, expected in cases:
@@ -523,6 +524,10 @@ print(os.environ['OVERVIEW_TEST_GITHUB'])
         self.assertIn("fetched 9d ago — stale", head)
         self.assertIn("\x1b[32meven\x1b[0m \x1b[2mwith\x1b[0m \x1b[2mcached\x1b[0m origin/main",
                       self.output("--no-check-remote", "--no-github", "--color"))
+        self.assertIn("\x1b[2mcache is \x1b[0m\x1b[32mcurrent\x1b[0m\x1b[2m with live \x1b[0morigin/main",
+                      self.output("--no-github", "--color", env={
+                          "OVERVIEW_TEST_REMOTE": f"{self.root}\trefs/heads/main\n",
+                          "OVERVIEW_TEST_REMOTE_RC": "0"}))
         self.commit("local commit")
         self.assertIn("\x1b[33m↑1 ahead\x1b[0m \x1b[2mof\x1b[0m \x1b[2mcached\x1b[0m origin/main",
                       self.output("--no-check-remote", "--no-github", "--color"))
@@ -537,17 +542,17 @@ print(os.environ['OVERVIEW_TEST_GITHUB'])
         self.git("update-ref", "refs/remotes/origin/main", first)
         short = self.git("rev-parse", "--short", second).strip()
         head = self.head_against_remote(second, "--no-github")
-        self.assertEqual(self.freshness_line(head), "⚠ remote branch is 1 commit ahead; "
-                         "to view: git log --oneline origin/main.." + short)
+        self.assertEqual(self.freshness_line(head), "cache is ↓1 behind live origin/main\n"
+                         "  to view: git log --oneline origin/main.." + short)
         self.assertIn("upstream  ↓1 behind cached origin/main  (", head)
         self.assertEqual(self.freshness_line(self.head_against_remote(self.root, "--no-github")),
-                         "⚠ remote branch was rewound: 1 commit removed")
+                         "⚠ live origin/main was rewound: 1 commit removed")
         self.git("checkout", "-q", "--detach", self.root)
         self.commit("rewritten remote commit")
         rewritten = self.oid()
         self.git("checkout", "-q", "main")
         self.assertEqual(self.freshness_line(self.head_against_remote(rewritten, "--no-github")),
-                         "⚠ remote branch was rewritten (force-push?): 1 new, 1 removed")
+                         "⚠ live origin/main was rewritten (force-push?): 1 new, 1 removed")
         self.assertFalse(set().union(*(args for tool, args in self.recorded() if tool == "git"))
                          & {"fetch", "push", "clone"})
 
@@ -557,14 +562,15 @@ print(os.environ['OVERVIEW_TEST_GITHUB'])
         self.gh()
         tip = "1" * 40
         cases = (({"status": "ahead", "ahead_by": 3, "behind_by": 0}, "0",
-                  "⚠ remote branch is 3 commits ahead; to view: git fetch && git log --oneline ..@{u}"),
+                  "cache is ↓3 behind live origin/main\n"
+                  "  to view: git fetch && git log --oneline ..@{u}"),
                  ({"status": "diverged", "ahead_by": 2, "behind_by": 1}, "0",
-                  "⚠ remote branch was rewritten (force-push?): 2 new, 1 removed"),
+                  "⚠ live origin/main was rewritten (force-push?): 2 new, 1 removed"),
                  ({"status": "ahead", "ahead_by": -1, "behind_by": 0}, "0",
-                  "⚠ remote branch has changed since your fetch; "
-                  "to view: git fetch && git log --oneline ..@{u}"),
-                 ({}, "1", "⚠ remote branch has changed since your fetch; "
-                           "to view: git fetch && git log --oneline ..@{u}"))
+                  "cache is not current with live origin/main\n"
+                  "  to view: git fetch && git log --oneline ..@{u}"),
+                 ({}, "1", "cache is not current with live origin/main\n"
+                           "  to view: git fetch && git log --oneline ..@{u}"))
         for response, rc, expected in cases:
             with self.subTest(response=response, rc=rc):
                 head = self.head_against_remote(tip, env={
@@ -586,7 +592,7 @@ print(os.environ['OVERVIEW_TEST_GITHUB'])
                 if url:
                     self.git("remote", "set-url", "origin", url)
                 head = self.head_against_remote("1" * 40, *args, env=compare)
-                self.assertIn("remote branch has changed", head)
+                self.assertIn("cache is not current", head)
         self.assertFalse(any(tool == "gh" and "graphql" not in args for tool, args in self.recorded()))
 
     def test_diverged_branch_predicts_conflicts_without_writing(self):
@@ -616,6 +622,20 @@ print(os.environ['OVERVIEW_TEST_GITHUB'])
                 head = self.head_against_remote("1" * 40, "--no-github", env={"COLUMNS": str(width)})
                 self.assertTrue(all(len(line) <= width for line in head.splitlines()), head)
                 self.assertIn("git fetch && git log --oneline ..@{u}", head)
+
+    def test_freshness_clips_long_ref_name_but_keeps_status(self):
+        self.remote()
+        name = "jd/PROJ-1234-fix-the-login-redirect-loop"
+        self.git("config", "branch.main.merge", "refs/heads/" + name)
+        self.git("update-ref", "refs/remotes/origin/" + name, self.root)
+        head = self.section(self.output("--no-github", env={
+            "COLUMNS": "80", "OVERVIEW_TEST_REMOTE": f"{self.root}\trefs/heads/{name}\n",
+            "OVERVIEW_TEST_REMOTE_RC": "0"}), "HEAD")
+        self.assertTrue(all(len(line) <= 80 for line in head.splitlines()), head)
+        # The long upstream line pushes its fetch note onto its own line.
+        line = head.splitlines()[-1]
+        self.assertRegex(line, r"^ {12}cache is current with live ….*-login-redirect-loop$")
+        self.assertEqual(len(line), 80)
 
     def test_missing_tracking_ref_distinguishes_deleted_and_unfetched(self):
         self.remote(tracking=False)
@@ -672,7 +692,7 @@ print(os.environ['OVERVIEW_TEST_GITHUB'])
         head = self.section(self.output("--no-github", env={"OVERVIEW_TEST_TIMEOUT": "git"}), "HEAD")
         self.assert_timeout(start, 5)
         self.assertIn("couldn't reach origin to check", head)
-        self.assertNotIn("up to date with remote", head)
+        self.assertNotIn("cache is current", head)
         self.assertTrue(any(tool == "git" and "ls-remote" in args
                             for tool, args in self.recorded()))
 

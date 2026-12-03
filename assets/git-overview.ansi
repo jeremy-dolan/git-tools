@@ -6,7 +6,7 @@
   [2mcommit   [0m [33mf6652a0[0m  Alert when a raptor opens a door  [2m(15m ago)[0m
   [2mupstream [0m [33m↑2 ahead, ↓3 behind[0m [2mcached[0m origin/feat/raptor-doors [2m(fetched 8m ago)[0m
             [31m⚠ 1 file would conflict[0m
-            [32m✓[0m[2m up to date with remote[0m
+            [2mcache is [0m[32mcurrent[0m[2m with live [0morigin/feat/raptor-doors
 
 [1m[36m UNCOMMITTED ─────────────────────────────────────────────────────────────────[0m
   [31m[1m1 conflict[0m   3 staged   [33m2 modified[0m   [2m2 untracked[0m
